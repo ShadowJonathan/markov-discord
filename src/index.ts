@@ -57,7 +57,11 @@ const rest = new Discord.REST({ version: '10' }).setToken(config.token);
 
 const client = new Discord.Client<true>({
   failIfNotExists: false,
-  intents: [Discord.GatewayIntentBits.GuildMessages, Discord.GatewayIntentBits.Guilds],
+  intents: [
+    Discord.GatewayIntentBits.Guilds,
+    Discord.GatewayIntentBits.GuildMessages,
+    Discord.GatewayIntentBits.MessageContent,
+  ],
   presence: {
     activities: [
       {
@@ -563,18 +567,25 @@ async function generateResponse(
   const markov = await getMarkovByGuildId(interaction.guildId);
 
   try {
-    markovGenerateOptions.startSeed = startSeed;
-    const response = await markov.generate<MarkovDataCustom>(markovGenerateOptions);
+    // Copy the shared options so concurrent requests can't overwrite each other's startSeed
+    const generateOptions: MarkovGenerateOptions<MarkovDataCustom> = {
+      ...markovGenerateOptions,
+      startSeed,
+    };
+    const response = await markov.generate<MarkovDataCustom>(generateOptions);
     L.info({ string: response.string }, 'Generated response text');
     L.debug({ response }, 'Generated response object');
     const messageOpts: AgnosticReplyOptions = {
       tts,
       allowedMentions: { repliedUser: false, parse: [] },
     };
+    const sendAttachment = Math.random() < config.attachmentChance;
     const attachmentUrls = response.refs
       .filter((ref) => ref.custom && 'attachments' in ref.custom)
       .flatMap((ref) => (ref.custom as MarkovDataCustom).attachments);
-    if (attachmentUrls.length > 0) {
+    if (!sendAttachment) {
+      L.trace('Skipping attachment for this response');
+    } else if (attachmentUrls.length > 0) {
       const randomRefAttachment = getRandomElement(attachmentUrls);
       const refreshedUrl = await refreshCdnUrl(randomRefAttachment);
       messageOpts.files = [refreshedUrl];
@@ -810,6 +821,16 @@ client.on('messageCreate', async (message) => {
       }
 
       if (await isValidChannel(message.channel)) {
+        // Roll for a random reply before the message joins the corpus, so the reply can't be built from it.
+        // Skipped for mentions, which were already answered above.
+        const mentionsBot = client.user && message.mentions.has(client.user);
+        if (!mentionsBot && Math.random() < config.randomResponseChance) {
+          L.debug('Responding randomly');
+          const generatedResponse = await generateResponse(message);
+          // Nobody asked for this reply, so only send a success. Failures are logged by generateResponse.
+          if (generatedResponse.message) await message.reply(generatedResponse.message);
+        }
+
         L.debug('Listening');
         const markov = await getMarkovByGuildId(message.channel.guildId);
         await markov.addData([messageToData(message)]);
@@ -829,14 +850,22 @@ client.on('messageDelete', async (message) => {
 });
 
 client.on('messageUpdate', async (oldMessage, newMessage) => {
-  if (!isHumanAuthoredMessage(oldMessage)) return;
-  if (!(await isValidChannel(oldMessage.channel))) return;
-  if (!(oldMessage.guildId && newMessage.content)) return;
+  if (!isHumanAuthoredMessage(newMessage)) return;
+  if (!(await isValidChannel(newMessage.channel))) return;
+  if (!newMessage.guildId) return;
+  // Discord also sends updates for things like link embeds resolving. Leave the stored data alone
+  // unless the text or the attachments actually changed.
+  const unchanged =
+    oldMessage.content === newMessage.content &&
+    oldMessage.attachments.size === newMessage.attachments.size;
+  if (unchanged) return;
 
-  L.debug(`Editing message ${oldMessage.id}`);
-  const markov = await getMarkovByGuildId(oldMessage.guildId);
-  await markov.removeTags([oldMessage.id]);
-  await markov.addData([newMessage.content]);
+  L.debug(`Editing message ${newMessage.id}`);
+  const markov = await getMarkovByGuildId(newMessage.guildId);
+  await markov.removeTags([newMessage.id]);
+  // Re-add through messageToData so the edited text keeps its message, channel and guild tags.
+  // Without the message ID tag, a later edit or delete could not remove it again.
+  await markov.addData([messageToData(newMessage)]);
 });
 
 client.on('threadDelete', async (thread) => {

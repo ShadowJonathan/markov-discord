@@ -7,8 +7,11 @@ import {
   IsEnum,
   IsArray,
   IsInt,
+  IsNumber,
   IsDefined,
   IsNotEmpty,
+  Min,
+  Max,
 } from 'class-validator';
 
 export enum LogLevel {
@@ -163,4 +166,33 @@ export class AppConfig {
   @IsOptional()
   @IsString()
   devGuildId = process.env.DEV_GUILD_ID;
+
+  /**
+   * The probability that the bot replies, unprompted, to any human-authored message in a channel it listens to.
+   * 0 disables random replies. Messages that mention the bot always get a reply and are not affected by this.
+   * If `userRoleIds` is set, only messages from users with one of those roles can trigger a random reply.
+   * @example 0.05 (a 5% chance per message)
+   * @default 0
+   * @env RANDOM_RESPONSE_CHANCE
+   */
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Max(1)
+  randomResponseChance = process.env.RANDOM_RESPONSE_CHANCE
+    ? parseFloat(process.env.RANDOM_RESPONSE_CHANCE)
+    : 0;
+
+  /**
+   * The probability that a generated response includes an attachment, when one is available.
+   * 1 always attaches (the previous behavior), 0 never attaches.
+   * @example 0.25 (a 25% chance per response)
+   * @default 1
+   * @env ATTACHMENT_CHANCE
+   */
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Max(1)
+  attachmentChance = process.env.ATTACHMENT_CHANCE ? parseFloat(process.env.ATTACHMENT_CHANCE) : 1;
 }
